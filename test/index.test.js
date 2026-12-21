@@ -247,7 +247,7 @@ describe('@kne/fastify-app-runtime', function () {
           },
           admin: async request => {
             if (request.headers['x-admin'] !== '1') {
-              throw Object.assign(new Error('不能执行该操作，需要超级管理员权限'), { statusCode: 401 });
+              throw Object.assign(new Error('不能执行该操作，需要超级管理员权限'), { statusCode: 403 });
             }
           }
         }
