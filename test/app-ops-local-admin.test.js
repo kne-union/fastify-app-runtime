@@ -56,4 +56,26 @@ describe('requireLocalAdmin', () => {
     await requireLocalAdmin(fastify, request);
     expect(order).to.deep.equal(['oidc-user', 'oidc-admin']);
   });
+
+  it('已登录非超管保留 admin 的 403，不改成 401', async () => {
+    const fastify = {
+      account: {
+        authenticate: {
+          user: async req => {
+            req.userInfo = { id: 'u1' };
+          },
+          admin: async () => {
+            throw Object.assign(new Error('不能执行该操作，需要超级管理员权限'), { statusCode: 403 });
+          }
+        }
+      }
+    };
+    let error;
+    try {
+      await requireLocalAdmin(fastify, {});
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.have.property('statusCode', 403);
+  });
 });
