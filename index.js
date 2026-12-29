@@ -86,7 +86,9 @@ module.exports = fp(
         },
         options.openApi
       );
-
+    if (options.openApi) {
+      options.openApi.scopedDocs = options.openApi.scopedDocs === false ? false : Object.assign({ path: '/open-api-docs.json' }, options.openApi.scopedDocs === true ? {} : options.openApi.scopedDocs || {});
+    }
     fastify.register(require('@kne/fastify-setting'), options.setting);
 
     fastify.register(require('@kne/fastify-namespace'), {

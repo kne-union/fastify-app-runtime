@@ -9,6 +9,7 @@
 | 健康检查 | `GET /health` 存活检查、`GET /ready` 就绪检查（数据库 + 自定义检查） |
 | 应用设置 | `GET /app-config.json` 返回运行信息与 `@kne/fastify-setting` 中已启用的设置项 |
 | OpenAPI 文档 | `GET /open-api.json` 返回宿主 `@fastify/swagger` 收集的文档，需登录用户或带 `open-api:read` 的 OIDC 服务令牌（应用中心 MCP 使用）；宿主无 `account` 模块时不开启 |
+| 按密钥范围的 OpenAPI 文档 | `GET /open-api-docs.json` 用 Open API 签名认证，只返回当前密钥 `scopes` 内的文档；`scopes` 为空返回空文档。需宿主已注册 `@fastify/swagger` 与 `@kne/fastify-signature` |
 
 > **关键设计**：入口 HTML 与 `remote-module-config*.json` 由同一个 `getEntry` 决定，文件名映射规则与 `@kne/npm-tools entryHtml` 一致，构建产物与服务端读取不会错位。
 
@@ -26,6 +27,7 @@
              ├→ GET /ready ─→ sequelize.authenticate() + readyChecks（并行、各自超时）
              ├→ GET /app-config.json ─→ runtime + setting.services.detail()
              ├→ GET /open-api.json ─→ fastify.swagger()（需登录用户或 OIDC 服务令牌；无 account 或 swagger 时不注册）
+             ├→ GET /open-api-docs.json ─→ 按签名密钥 scopes 裁剪 swagger（无 signature 或 swagger 时不注册）
              └→ @fastify/static(build) + NotFound 回落入口页（static 为 false 时不注册）
 ```
 

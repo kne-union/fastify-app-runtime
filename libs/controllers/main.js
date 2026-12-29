@@ -1,5 +1,6 @@
 const fp = require('fastify-plugin');
 const { str, num, any, obj, response, success } = require('../schema/response');
+const { filterOpenApiByScopes, authenticateScopedDocs } = require('../utils/open-api-docs');
 
 const TAG_RUNTIME = '应用运行时-运行信息';
 const TAG_HEALTH = '应用运行时-健康检查';
@@ -110,6 +111,35 @@ module.exports = fp(async (fastify, options) => {
       return utils.sendJson(reply, { data: await services.getAppConfig(), cors });
     }
   );
+
+  const registerScopedDocs = () => {
+    if (!options.openApi || options.openApi.scopedDocs === false) {
+      return;
+    }
+    if (typeof fastify.swagger !== 'function' || typeof fastify.signature?.services?.verify !== 'function') {
+      return;
+    }
+    const scopedDocs = options.openApi.scopedDocs || {};
+    const extra = typeof scopedDocs.getAuthenticate === 'function' ? scopedDocs.getAuthenticate() || [] : [];
+    fastify.get(
+      scopedDocs.path || '/open-api-docs.json',
+      {
+        onRequest: [request => authenticateScopedDocs(fastify, request)].concat(extra),
+        schema: {
+          'x-mcp-deny': true,
+          tags: [TAG_OPEN_API],
+          summary: '按密钥 scopes 返回 OpenAPI 文档',
+          description: '使用 Open API 签名认证。scopes 为空返回空文档；有 scopes 只返回这些 method + path 对应的 OpenAPI。文档路由自身不要求写进 scopes。',
+          response: success('按密钥 scopes 裁剪后的 OpenAPI 文档')
+        }
+      },
+      async (request, reply) => {
+        return utils.sendJson(reply, { data: filterOpenApiByScopes(fastify.swagger(), request.openApiScopes), cors });
+      }
+    );
+  };
+
+  registerScopedDocs();
 
   const authenticate = options.openApi && options.openApi.getAuthenticate();
   if (!authenticate || authenticate.length === 0) {

@@ -27,6 +27,7 @@ npm i --save @kne/fastify-app-runtime
 | 健康检查 | `GET /health` 存活检查、`GET /ready` 就绪检查（数据库 + 自定义检查） |
 | 应用设置 | `GET /app-config.json` 返回运行信息与 `@kne/fastify-setting` 中已启用的设置项 |
 | OpenAPI 文档 | `GET /open-api.json` 返回宿主 `@fastify/swagger` 收集的文档，需登录用户或带 `open-api:read` 的 OIDC 服务令牌（应用中心 MCP 使用）；宿主无 `account` 模块时不开启 |
+| 按密钥范围的 OpenAPI 文档 | `GET /open-api-docs.json` 用 Open API 签名认证，只返回当前密钥 `scopes` 内的文档；`scopes` 为空返回空文档。需宿主已注册 `@fastify/swagger` 与 `@kne/fastify-signature` |
 
 > **关键设计**：入口 HTML 与 `remote-module-config*.json` 由同一个 `getEntry` 决定，文件名映射规则与 `@kne/npm-tools entryHtml` 一致，构建产物与服务端读取不会错位。
 
@@ -44,6 +45,7 @@ npm i --save @kne/fastify-app-runtime
              ├→ GET /ready ─→ sequelize.authenticate() + readyChecks（并行、各自超时）
              ├→ GET /app-config.json ─→ runtime + setting.services.detail()
              ├→ GET /open-api.json ─→ fastify.swagger()（需登录用户或 OIDC 服务令牌；无 account 或 swagger 时不注册）
+             ├→ GET /open-api-docs.json ─→ 按签名密钥 scopes 裁剪 swagger（无 signature 或 swagger 时不注册）
              └→ @fastify/static(build) + NotFound 回落入口页（static 为 false 时不注册）
 ```
 
@@ -146,6 +148,9 @@ fastify.register(require('@kne/fastify-app-runtime'), {
 | openApi.path | string | 否 | `/open-api.json` | 文档接口路径 |
 | openApi.serviceScope | string | 否 | `open-api:read` | 默认鉴权中放行的 OIDC 服务令牌 scope |
 | openApi.getAuthenticate | function | 否 | OIDC 服务令牌，或 `fastify.account` 的 user + admin | 返回 `onRequest` 鉴权数组；返回空值或空数组时不注册接口 |
+| openApi.scopedDocs | object / boolean | 否 | `{}` | 按密钥 scopes 输出文档的接口；`false` 不注册。宿主已注册 `@kne/fastify-signature` 且有 swagger 时开启 |
+| openApi.scopedDocs.path | string | 否 | `/open-api-docs.json` | 按密钥范围输出文档的路径 |
+| openApi.scopedDocs.getAuthenticate | function | 否 | 无 | 签名校验之后追加的 `onRequest` 钩子，例如宿主自己的密钥启用检查 |
 | menus | object / boolean | 否 | `{}` | 菜单 manifest 接口配置，`false` 不注册；鉴权复用 `openApi.getAuthenticate`（`openApi` 为 `false` 或无鉴权时不注册） |
 | menus.path | string | 否 | `/open-menus.json` | 菜单接口路径 |
 | menus.file | string | 否 | `{cwd}/menus.json` | manifest 文件（即 `server/menus.json`），不存在则接口返回 404 |
@@ -235,6 +240,32 @@ fastify.register(require('@kne/fastify-app-runtime'), {
 
 > **注意**：`@fastify/swagger` 通过 `onRoute` 钩子收集路由，只能收集到它之后定义的路由，须在 `server.js` 最前面注册；本插件不注册 swagger，宿主需自行安装。
 
+##### GET /open-api-docs.json
+
+给第三方用 Open API 签名拉取「当前密钥能调哪些接口」的文档。与 `/open-api.json` 分开：后者仍给登录用户和应用中心 MCP 返回整站文档。
+
+鉴权：读取 `x-openapi-*` 请求头（或宿主 `signature.options.getOpenApiParams`），调用 `fastify.signature.services.verify`。文档路由自身**不**做 `assertRequestInScope`，受限密钥仍可取自己的目录。签名失败返回 401。
+
+输出规则（唯一）：
+
+| 密钥 scopes | 返回 |
+| --- | --- |
+| `null` / `[]` / 缺省 | `paths` 为空的文档 |
+| 非空 `[{ method, path }]` | 只保留命中的 method + path；swagger 的 `{id}` 与 scopes 的 `:id` 视为同一路径 |
+
+业务调用里空 scopes 仍表示不限制，这条规则只作用于文档输出。
+
+注册条件（任一不满足则不注册，访问返回 404）：
+
+| 条件 | 说明 |
+| --- | --- |
+| `openApi` 不为 `false` | 显式关闭时不注册 |
+| `openApi.scopedDocs` 不为 `false` | 可单独关闭这条接口 |
+| 宿主已注册 `@fastify/swagger` | 存在 `fastify.swagger` |
+| 宿主已注册 `@kne/fastify-signature` | 存在 `fastify.signature.services.verify` |
+
+宿主若还有业务侧启用检查，通过 `openApi.scopedDocs.getAuthenticate` 追加。路径可用 `openApi.scopedDocs.path` 改到例如 `/api/v1/open-api/api-docs.json`。接口带 `x-mcp-deny`，不以 MCP 工具暴露。
+
 ```js
 // server.js：在注册其它插件与路由之前注册 @fastify/swagger
 fastify.register(require('@fastify/swagger'), {
@@ -315,6 +346,7 @@ fastify.register(require('@kne/fastify-app-runtime'), {
 | `resolveConfigUrl(url, origin)` | 补全远程组件 url |
 | `withTimeout(task, ms)` | 带超时执行，超时错误 `code` 为 `TIMEOUT` |
 | `sendJson(reply, { statusCode, data, cors })` | 以流返回 JSON |
+| `filterOpenApiByScopes(spec, scopes)` | 按 scopes 裁剪 OpenAPI；空 scopes 返回空 `paths` |
 | `verifyServiceToken(oidc, request, scope)` | 校验请求是否携带本应用 audience、含指定 scope 的 OIDC client 令牌 |
 
 #### 机制说明
@@ -322,6 +354,6 @@ fastify.register(require('@kne/fastify-app-runtime'), {
 | 机制 | 说明 |
 | --- | --- |
 | 依赖声明 | 插件名 `fastify-app-runtime`，依赖 `fastify-sequelize`，未先注册时启动报错 |
-| OpenAPI 文档 | 依赖宿主提前注册的 `@fastify/swagger` 与 `fastify.account`，在注册本插件时判断，须先于本插件注册 |
+| OpenAPI 文档 | `/open-api.json` 依赖宿主提前注册的 `@fastify/swagger` 与 `fastify.account`；`/open-api-docs.json` 依赖 swagger 与 `@kne/fastify-signature`。均在注册本插件时判断，须先于本插件注册 |
 | 建表 | `@kne/fastify-setting` 的设置表随 `fastify.sequelize.sync()` 创建，须在 sync 之前注册本插件 |
 | 版本兼容 | `@fastify/static`、`fastify-plugin` 为 peer 依赖，沿用业务项目已安装版本（fastify 4 / 5） |
