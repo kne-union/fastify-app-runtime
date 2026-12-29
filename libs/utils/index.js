@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { filterOpenApiByScopes } = require('./open-api-docs');
 
 // 与 @kne/npm-tools entryHtml 保持一致：entry-cn-prod.html → remote-module-config-cn-prod.json；entry.html / index.html → remote-module-config.json
 const getRemoteModuleConfigFile = entry => {
@@ -96,6 +97,7 @@ module.exports = {
   resolveConfigUrl,
   withTimeout,
   sendJson,
+  filterOpenApiByScopes,
   hasScope,
   isClientCredentialsPayload,
   readBearerPayload,

@@ -401,6 +401,172 @@ describe('@kne/fastify-app-runtime', function () {
     });
   });
 
+  describe('按密钥 scopes 的 OpenAPI 文档', () => {
+    const mockAccount = app => {
+      app.decorate('account', {
+        authenticate: {
+          user: async request => {
+            const token = String(request.headers.authorization || '').replace(/^Bearer\s+/i, '');
+            if (!token) {
+              throw Object.assign(new Error('未登录'), { statusCode: 401 });
+            }
+            request.userInfo = { id: 'u1' };
+          },
+          admin: async () => {}
+        }
+      });
+    };
+
+    const mockSignature = (app, scopes) => {
+      app.decorate('signature', {
+        options: {
+          getOpenApiParams: request => ({
+            appId: request.headers['x-openapi-appid'],
+            timestamp: request.headers['x-openapi-timestamp'],
+            expire: request.headers['x-openapi-expire'],
+            signature: request.headers['x-openapi-signature']
+          })
+        },
+        services: {
+          verify: async params => {
+            if (params.signature !== 'ok') {
+              return { result: false, message: 'Invalid signature' };
+            }
+            return { result: true, userId: 'u1', scopes };
+          }
+        }
+      });
+    };
+
+    const registerSwagger = app => {
+      app.register(require('@fastify/swagger'), { openapi: { info: { title: 'demo', version: '1.2.3' } } });
+      app.register(async instance => {
+        instance.get('/api/biz', { schema: { summary: '业务接口' } }, async () => ({ ok: true }));
+        instance.get('/api/secret', { schema: { summary: '受限接口' } }, async () => ({ ok: true }));
+      });
+    };
+
+    const signed = { 'x-openapi-appid': 'app', 'x-openapi-timestamp': '1', 'x-openapi-expire': '9999999999', 'x-openapi-signature': 'ok' };
+
+    it('should not register when signature plugin is missing', async () => {
+      fastify = await createApp({
+        options: { root: createBuildDir({}), static: false },
+        beforeRegister: app => {
+          registerSwagger(app);
+          mockAccount(app);
+        }
+      });
+      const res = await fastify.inject({ method: 'GET', url: '/open-api-docs.json', headers: signed });
+      expect(res.statusCode).to.equal(404);
+    });
+
+    it('should reject invalid signature', async () => {
+      fastify = await createApp({
+        options: { root: createBuildDir({}), static: false },
+        beforeRegister: app => {
+          registerSwagger(app);
+          mockSignature(app, [{ method: 'GET', path: '/api/biz' }]);
+        }
+      });
+      const res = await fastify.inject({ method: 'GET', url: '/open-api-docs.json' });
+      expect(res.statusCode).to.equal(401);
+    });
+
+    it('should return empty paths when scopes are empty', async () => {
+      fastify = await createApp({
+        options: { root: createBuildDir({}), static: false },
+        beforeRegister: app => {
+          registerSwagger(app);
+          mockSignature(app, null);
+        }
+      });
+      const res = await fastify.inject({ method: 'GET', url: '/open-api-docs.json', headers: signed });
+      expect(res.statusCode).to.equal(200);
+      expect(res.json().paths).to.deep.equal({});
+      expect(res.headers['content-type']).to.match(/application\/json/);
+    });
+
+    it('should return only scoped method and path', async () => {
+      fastify = await createApp({
+        options: { root: createBuildDir({}), static: false },
+        beforeRegister: app => {
+          registerSwagger(app);
+          mockSignature(app, [{ method: 'GET', path: '/api/biz' }]);
+        }
+      });
+      const res = await fastify.inject({ method: 'GET', url: '/open-api-docs.json', headers: signed });
+      expect(res.statusCode).to.equal(200);
+      expect(res.json().paths).to.have.property('/api/biz');
+      expect(res.json().paths['/api/biz']).to.have.property('get');
+      expect(res.json().paths).to.not.have.property('/api/secret');
+      expect(res.json().paths).to.not.have.property('/health');
+    });
+
+    it('should keep login open-api.json unchanged', async () => {
+      fastify = await createApp({
+        options: { root: createBuildDir({}), static: false },
+        beforeRegister: app => {
+          registerSwagger(app);
+          mockAccount(app);
+          mockSignature(app, [{ method: 'GET', path: '/api/biz' }]);
+        }
+      });
+      const full = await fastify.inject({ method: 'GET', url: '/open-api.json', headers: { authorization: 'Bearer user' } });
+      expect(full.statusCode).to.equal(200);
+      expect(full.json().paths).to.have.property('/api/biz');
+      expect(full.json().paths).to.have.property('/api/secret');
+    });
+
+    it('should support custom path and extra authenticate', async () => {
+      fastify = await createApp({
+        options: {
+          root: createBuildDir({}),
+          static: false,
+          openApi: {
+            scopedDocs: {
+              path: '/api/v1/open-api/api-docs.json',
+              getAuthenticate: () => [
+                async request => {
+                  if (request.headers['x-enabled'] !== '1') {
+                    throw Object.assign(new Error('secret disabled'), { statusCode: 403 });
+                  }
+                }
+              ]
+            }
+          }
+        },
+        beforeRegister: app => {
+          registerSwagger(app);
+          mockSignature(app, [{ method: 'GET', path: '/api/biz' }]);
+        }
+      });
+      const denied = await fastify.inject({ method: 'GET', url: '/api/v1/open-api/api-docs.json', headers: signed });
+      expect(denied.statusCode).to.equal(403);
+      const ok = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/open-api/api-docs.json',
+        headers: Object.assign({ 'x-enabled': '1' }, signed)
+      });
+      expect(ok.statusCode).to.equal(200);
+      expect(ok.json().paths).to.have.property('/api/biz');
+      const old = await fastify.inject({ method: 'GET', url: '/open-api-docs.json', headers: signed });
+      expect(old.statusCode).to.equal(404);
+    });
+
+    it('should not register when scopedDocs is false', async () => {
+      fastify = await createApp({
+        options: { root: createBuildDir({}), static: false, openApi: { scopedDocs: false } },
+        beforeRegister: app => {
+          registerSwagger(app);
+          mockAccount(app);
+          mockSignature(app, null);
+        }
+      });
+      const res = await fastify.inject({ method: 'GET', url: '/open-api-docs.json', headers: signed });
+      expect(res.statusCode).to.equal(404);
+    });
+  });
+
   describe('前端托管测试', () => {
     const files = {
       'index.html': '<html>local</html>',
@@ -519,6 +685,7 @@ describe('@kne/fastify-app-runtime', function () {
           app.addHook('onRoute', route => route.method !== 'HEAD' && routes.push(route));
           app.register(require('@fastify/swagger'), { openapi: { info: { title: 'demo', version: '1.2.3' } } });
           app.decorate('account', { authenticate: { user: async () => {}, admin: async () => {} } });
+          app.decorate('signature', { services: { verify: async () => ({ result: true, scopes: [] }) } });
         }
       });
       const missing = [];
@@ -544,7 +711,7 @@ describe('@kne/fastify-app-runtime', function () {
         checkProps(`${name} query`, schema.querystring || schema.query);
         checkProps(`${name} params`, schema.params);
       });
-      expect(ownRoutes.map(route => route.url).sort()).to.deep.equal(['/app-config.json', '/health', '/manifest.json', '/open-api.json', '/open-menus.json', '/ready', '/remote-module-config.json']);
+      expect(ownRoutes.map(route => route.url).sort()).to.deep.equal(['/app-config.json', '/health', '/manifest.json', '/open-api-docs.json', '/open-api.json', '/open-menus.json', '/ready', '/remote-module-config.json']);
       expect(missing).to.deep.equal([]);
     });
   });
